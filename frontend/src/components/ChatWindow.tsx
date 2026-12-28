@@ -174,7 +174,12 @@ export function ChatWindow() {
     }
 
     const history: HistoryMessage[] = messages
-      .filter((message) => message.content)
+      // Leave out refused exchanges: the backend screens history too, so resending an attack
+      // would get every later question in the conversation blocked.
+      .filter(
+        (message, index) =>
+          message.content && !message.result?.blocked && !messages[index + 1]?.result?.blocked,
+      )
       .slice(-MAX_HISTORY)
       .map(({ role, content }) => ({ role, content }));
 

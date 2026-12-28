@@ -1,11 +1,13 @@
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pgvector.sqlalchemy import HALFVEC
 from sqlalchemy import (
+    BigInteger,
     Computed,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -128,3 +130,15 @@ class Chunk(Base):
         ),
         Index("ix_chunks_search_vector", "search_vector", postgresql_using="gin"),
     )
+
+
+class LLMUsage(Base):
+    """Tokens used per model per UTC day; the source of truth for the daily spend cap."""
+
+    __tablename__ = "llm_usage"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    model: Mapped[str] = mapped_column(String(128), primary_key=True)
+    calls: Mapped[int] = mapped_column(BigInteger)
+    input_tokens: Mapped[int] = mapped_column(BigInteger)
+    output_tokens: Mapped[int] = mapped_column(BigInteger)

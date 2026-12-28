@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     environment: str = "development"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     database_url: str = "postgresql+psycopg://rag:rag@localhost:5432/rag"
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
     # Required by destructive endpoints (e.g. deleting documents); unset = disabled.
@@ -20,8 +21,13 @@ class Settings(BaseSettings):
     llm_provider: Literal["openai", "gemini"] = "openai"
     openai_api_key: str | None = None
     gemini_api_key: str | None = None
-    chat_model: str = "gpt-4.1-mini"
+    chat_model: str = "gpt-6-luna"
     fast_model: str = "gpt-5.6-luna"
+    # Reasoning models only. Their default ("medium") is slower and bills more output tokens.
+    reasoning_effort: Literal["none", "low", "medium", "high"] = "low"
+    # One LLM call, and one whole question (every agent step including retries).
+    llm_timeout_seconds: float = 45.0
+    answer_timeout_seconds: float = 120.0
     # Client-side requests-per-minute cap per model (Gemini's free tier needs ~5).
     llm_rpm: int = 60
     # Hard stop once estimated spend passes this: per process for scripts (e.g. an eval
@@ -30,6 +36,10 @@ class Settings(BaseSettings):
     # Public /chat limits per client IP.
     chat_per_minute: int = 6
     chat_per_day: int = 40
+    # Header the hosting proxy sets to the real client IP, overwriting any value the client
+    # sent. Render sits behind Cloudflare, hence this default. Never use X-Forwarded-For:
+    # clients can prepend to it, which bypasses the rate limit.
+    client_ip_header: str = "cf-connecting-ip"
 
     # Embeddings. "openai" is fast and cheap (~$0.06 for the whole corpus) and keeps the
     # server small enough for free hosting. "local" runs an open model on CPU (free,
@@ -54,7 +64,8 @@ class Settings(BaseSettings):
     # Defaults chosen by evaluation; see docs/retrieval.md.
     retrieval_mode: Literal["dense", "hybrid"] = "dense"
     rerank: bool = True
-    # gpt-4.1-nano reranked no better than no reranker; gpt-4.1-mini lifted hit@1 0.73 -> 0.85.
+    # Measured with models since retired: gpt-4.1-nano reranked no better than no reranker;
+    # gpt-4.1-mini lifted hit@1 0.73 -> 0.85.
     rerank_llm: Literal["chat", "fast"] = "chat"
     rerank_candidates: int = 20
     # HNSW candidates examined per query; higher = better recall, slower.

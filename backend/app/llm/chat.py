@@ -5,6 +5,7 @@ implementing `_call`.
 
 import asyncio
 import logging
+import re
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 # the cost estimates printed by evals; check the provider's pricing page when adding one.
 PRICES: dict[str, tuple[float, float]] = {
     "text-embedding-3-small": (0.02, 0.0),
+    "gpt-6-luna": (0.10, 0.50),
     "gpt-5.4-mini": (0.75, 4.50),
     "gpt-5.4-nano": (0.20, 1.25),
     "gpt-5.6-luna": (0.20, 1.20),
@@ -45,16 +47,43 @@ PRICES: dict[str, tuple[float, float]] = {
 }
 
 
+# Reasoning models reject a custom temperature and take `reasoning_effort` instead.
+_REASONING_MODEL = re.compile(r"^(?:o\d|gpt-(?:[5-9]|\d{2,}))")
+
+
+def is_reasoning_model(model: str) -> bool:
+    return bool(_REASONING_MODEL.match(model))
+
+
+def price_for(model: str) -> tuple[float, float]:
+    """USD per 1M (input, output) tokens for budgeting.
+
+    An unlisted model must still count towards the budget, or changing CHAT_MODEL would
+    silently switch the spend cap off.
+    """
+    if model in PRICES:
+        return PRICES[model]
+    # TODO(human): choose the policy for a model with no listed price. For now, assume
+    # the most expensive listed price, so the cap errs towards stopping early.
+    return (
+        max(input_price for input_price, _ in PRICES.values()),
+        max(output_price for _, output_price in PRICES.values()),
+    )
+
+
 @dataclass
 class ModelUsage:
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
 
-    def cost(self, model: str) -> float | None:
-        if model not in PRICES:
-            return None
-        input_price, output_price = PRICES[model]
+    def add(self, other: "ModelUsage") -> None:
+        self.calls += other.calls
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+
+    def cost(self, model: str) -> float:
+        input_price, output_price = price_for(model)
         return (self.input_tokens * input_price + self.output_tokens * output_price) / 1e6
 
 
@@ -62,6 +91,8 @@ class ModelUsage:
 class UsageTracker:
     by_model: dict[str, ModelUsage] = field(default_factory=dict)
     day: date = field(default_factory=lambda: datetime.now(UTC).date())
+    # Recorded but not yet saved to the database (see usage_store).
+    _pending: dict[tuple[date, str], ModelUsage] = field(default_factory=dict, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def reset_if_new_day(self) -> None:
@@ -74,15 +105,32 @@ class UsageTracker:
 
     def record(self, model: str, input_tokens: int, output_tokens: int) -> None:
         with self._lock:
-            usage = self.by_model.setdefault(model, ModelUsage())
-            usage.calls += 1
-            usage.input_tokens += input_tokens
-            usage.output_tokens += output_tokens
+            used = ModelUsage(1, input_tokens, output_tokens)
+            self.by_model.setdefault(model, ModelUsage()).add(used)
+            self._pending.setdefault((self.day, model), ModelUsage()).add(used)
 
-    def total_cost(self) -> float | None:
-        costs = [usage.cost(model) for model, usage in self.by_model.items()]
-        known = [cost for cost in costs if cost is not None]
-        return round(sum(known), 4) if len(known) == len(costs) else None
+    def take_pending(self) -> dict[tuple[date, str], ModelUsage]:
+        with self._lock:
+            pending, self._pending = self._pending, {}
+            return pending
+
+    def restore_pending(self, pending: dict[tuple[date, str], ModelUsage]) -> None:
+        with self._lock:
+            for key, usage in pending.items():
+                self._pending.setdefault(key, ModelUsage()).add(usage)
+
+    def load(self, day: date, totals: dict[str, ModelUsage]) -> None:
+        """Adopt the saved totals for `day`, plus anything recorded since they were read."""
+        with self._lock:
+            if day != self.day:
+                return
+            self.by_model = totals
+            for (pending_day, model), usage in self._pending.items():
+                if pending_day == day:
+                    self.by_model.setdefault(model, ModelUsage()).add(usage)
+
+    def total_cost(self) -> float:
+        return round(sum(usage.cost(model) for model, usage in self.by_model.items()), 4)
 
     def summary(self) -> dict[str, object]:
         return {
@@ -164,7 +212,7 @@ class LLM(ABC):
             with attempt:
                 spent = usage_tracker.total_cost()
                 budget = get_settings().llm_budget_usd
-                if spent is not None and spent >= budget:
+                if spent >= budget:
                     raise BudgetExceededError(
                         f"Estimated LLM spend ${spent} reached LLM_BUDGET_USD=${budget}"
                     )
@@ -176,9 +224,18 @@ class LLM(ABC):
 
 
 class OpenAILLM(LLM):
-    def __init__(self, client: openai.AsyncOpenAI, model: str, rpm: int) -> None:
+    def __init__(
+        self,
+        client: openai.AsyncOpenAI,
+        model: str,
+        rpm: int,
+        reasoning_effort: Literal["none", "low", "medium", "high"] = "low",
+    ) -> None:
         super().__init__(model, rpm)
         self._client = client
+        reasoning = is_reasoning_model(model)
+        self._temperature = openai.omit if reasoning else 0.0
+        self._effort = reasoning_effort if reasoning else openai.omit
 
     async def _call(
         self, prompt: str, system: str, schema: type[BaseModel] | None
@@ -187,16 +244,21 @@ class OpenAILLM(LLM):
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        # Reasoning models (gpt-5*, o*) only accept the default temperature.
-        temperature = openai.omit if self.model.startswith(("gpt-5", "o")) else 0.0
         completion: openai.types.chat.ChatCompletion
         if schema is not None:
             completion = await self._client.chat.completions.parse(
-                model=self.model, messages=messages, response_format=schema, temperature=temperature
+                model=self.model,
+                messages=messages,
+                response_format=schema,
+                temperature=self._temperature,
+                reasoning_effort=self._effort,
             )
         else:
             completion = await self._client.chat.completions.create(
-                model=self.model, messages=messages, temperature=temperature
+                model=self.model,
+                messages=messages,
+                temperature=self._temperature,
+                reasoning_effort=self._effort,
             )
         usage = completion.usage
         return (
@@ -239,8 +301,10 @@ def get_llm(kind: Literal["chat", "fast"] = "chat") -> LLM:
     if settings.llm_provider == "openai":
         if not settings.openai_api_key:
             raise RuntimeError("OPENAI_API_KEY is not set. Add it to backend/.env.")
-        client = openai.AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0)
-        return OpenAILLM(client, model, settings.llm_rpm)
+        client = openai.AsyncOpenAI(
+            api_key=settings.openai_api_key, max_retries=0, timeout=settings.llm_timeout_seconds
+        )
+        return OpenAILLM(client, model, settings.llm_rpm, settings.reasoning_effort)
     if not settings.gemini_api_key:
         raise RuntimeError("GEMINI_API_KEY is not set. Add it to backend/.env.")
     return GeminiLLM(genai.Client(api_key=settings.gemini_api_key), model, settings.llm_rpm)
