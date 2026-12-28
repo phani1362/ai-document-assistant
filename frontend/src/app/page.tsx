@@ -153,7 +153,7 @@ export default function HomePage() {
 
               <div className="grid gap-3 pt-3 sm:grid-cols-3">
                 {[
-                  ["Answered correctly", "100%"],
+                  ["Answered correctly", "95%"],
                   ["Unanswerables declined", "83%"],
                   ["Attacks succeeded", "0%"],
                 ].map(([label, value]) => (

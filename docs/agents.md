@@ -15,11 +15,11 @@ flowchart TD
     R -->|research| S1
     P -->|Send x N, in parallel| S1[Retriever<br/>dense top-20 -> mini rerank -> top-5]
     S1 --> A[Assemble<br/>merge, dedupe, expand to parent sections]
-    A --> G{Evidence grader<br/><i>gpt-4.1-mini</i>}
+    A --> G{Evidence grader<br/><i>gpt-6-luna</i>}
     G -->|insufficient, first time| S2[Corrective retriever<br/>rewritten query] --> A
     G -->|insufficient again| X[Abstain<br/>say what was found instead]
-    G -->|sufficient| Y[Synthesizer<br/><i>gpt-4.1-mini</i><br/>sentences + source ids]
-    Y --> V[Verifier<br/><i>gpt-4.1-mini</i><br/>drop unsupported sentences]
+    G -->|sufficient| Y[Synthesizer<br/><i>gpt-6-luna</i><br/>sentences + source ids]
+    Y --> V[Verifier<br/><i>gpt-6-luna</i><br/>drop unsupported sentences]
     V --> OG[Output guard<br/><i>prompt-leak check, PII redaction</i>]
     X --> OG
     C --> OG
@@ -59,7 +59,23 @@ Same retrieval index, same judge (`gpt-4.1-mini`); reports in
 On the 72 questions, the grader triggered 8 corrective searches and the verifier removed 1
 unsupported sentence.
 
-**Trade-off:** ~5 s and ~3× cost per question for no wrong answers on this set and a
+**After the model change (December 2026).** OpenAI is shutting down `gpt-4.1-mini`, so the
+system now runs on `gpt-6-luna` (router and planner on `gpt-5.6-luna`), which is also the
+judge. The table above is the October run; the same 72 questions now give:
+
+| Metric | October | December |
+|---|---|---|
+| Answered correctly, answerable | 1.00 | 0.95 |
+| Declined although answerable | 0.00 | 0.05 |
+| Correctly declined, unanswerable | 0.83 | 0.83 |
+| Faithfulness | 1.00 | 1.00 |
+| Retrieval hit@1 | 0.82 | 0.90 |
+| Latency p50 / p95 | 6.6 s / 8.1 s | 11.2 s / 18.4 s |
+| LLM cost per question (incl. judge) | ~$0.0074 | ~$0.0031 |
+
+All 3 misses (q018, q046, q055) are refusals of answerable questions, not wrong answers.
+
+**Trade-off (October run):** ~5 s and ~3× cost per question for no wrong answers on this set and a
 large gain in knowing when to say "not found". For a research assistant whose value is
 trust, that is the right side of the trade; the streaming UI shows each agent's progress
 so the wait is visible, not silent.
@@ -69,7 +85,7 @@ so the wait is visible, not silent.
 - **The two remaining misses are underspecified questions.** u003 and u008 ask about
   "the study" / "the paper" without naming it, and another paper in the corpus does
   answer them literally. A better dataset would drop or rewrite them.
-- **One judge model.** `gpt-4.1-mini` both answers and judges; self-preference bias is
+- **One judge model.** The chat model both answers and judges; self-preference bias is
   possible. Spot-checks agreed with its verdicts, but a second judge family would be better.
 - **72 questions.** One unanswerable question is 8 points of abstention accuracy.
 - **Prompt hygiene.** While tuning the grader, an example taken from a test question was

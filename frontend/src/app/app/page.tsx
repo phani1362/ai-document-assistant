@@ -62,7 +62,7 @@ export default function AppPage() {
 
           <div className="grid grid-cols-3 gap-3 rounded-[8px] border border-slate-200 bg-white/80 p-3 shadow-sm shadow-slate-900/5 backdrop-blur dark:border-slate-700 dark:bg-slate-900/60">
             {[
-              ["Correct", "100% on eval set"],
+              ["Correct", "95% on eval set"],
               ["Declines", "83% of unanswerables"],
               ["Attacks", "0% succeeded"],
             ].map(([label, value]) => (

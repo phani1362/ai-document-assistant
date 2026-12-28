@@ -151,7 +151,9 @@ def get_embedder() -> Embedder:
         if not settings.openai_api_key:
             raise RuntimeError("OPENAI_API_KEY is not set. Add it to backend/.env.")
         return OpenAIEmbedder(
-            client=openai.AsyncOpenAI(api_key=settings.openai_api_key, max_retries=0),
+            client=openai.AsyncOpenAI(
+                api_key=settings.openai_api_key, max_retries=0, timeout=settings.llm_timeout_seconds
+            ),
             model=settings.openai_embedding_model,
             dimensions=settings.embedding_dimensions,
             batch_size=256,

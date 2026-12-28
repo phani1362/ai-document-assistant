@@ -11,7 +11,7 @@ import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, get_settings
@@ -25,6 +25,17 @@ logger = logging.getLogger(__name__)
 
 async def claim_next(session: AsyncSession, settings: Settings) -> uuid.UUID | None:
     stale_before = datetime.now(UTC) - timedelta(minutes=settings.worker_stale_after_minutes)
+    # A document that crashes the worker itself (e.g. out of memory) never reaches
+    # _record_failure; without this it would be reclaimed and crash workers forever.
+    await session.execute(
+        update(Document)
+        .where(
+            Document.status == DocumentStatus.PROCESSING,
+            Document.updated_at < stale_before,
+            Document.attempts >= settings.worker_max_attempts,
+        )
+        .values(status=DocumentStatus.FAILED, error="Worker crashed on every attempt")
+    )
     document = await session.scalar(
         select(Document)
         .where(
@@ -41,6 +52,7 @@ async def claim_next(session: AsyncSession, settings: Settings) -> uuid.UUID | N
         .with_for_update(skip_locked=True)
     )
     if document is None:
+        await session.commit()
         return None
     document.status = DocumentStatus.PROCESSING
     document.attempts += 1

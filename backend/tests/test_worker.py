@@ -138,3 +138,25 @@ async def test_delete_requires_admin_token(
     admin = await client.delete(f"/documents/{document.id}", headers={"X-Admin-Token": "s3cret"})
 
     assert (anonymous.status_code, wrong.status_code, admin.status_code) == (403, 403, 204)
+
+
+async def test_document_that_keeps_crashing_workers_is_failed() -> None:
+    document = await _queue()
+    settings = get_settings()
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(Document)
+            .where(Document.id == document.id)
+            .values(
+                status=DocumentStatus.PROCESSING,
+                attempts=settings.worker_max_attempts,
+                updated_at=datetime.now(UTC)
+                - timedelta(minutes=settings.worker_stale_after_minutes + 1),
+            )
+        )
+
+    async with get_sessionmaker()() as session:
+        assert await claim_next(session, settings) is None
+    async with get_sessionmaker()() as session:
+        stored = await session.get_one(Document, document.id)
+    assert stored.status == DocumentStatus.FAILED

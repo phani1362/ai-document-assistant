@@ -46,6 +46,9 @@ export type Paper = {
   chunk_count: number;
 };
 
+// The backend rejects history messages longer than this.
+const MAX_HISTORY_CHARS = 4000;
+
 export class BackendError extends Error {}
 
 async function errorMessage(response: Response): Promise<string> {
@@ -86,7 +89,13 @@ export async function askQuestion(
   const response = await fetch(`${API_URL}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, history }),
+    body: JSON.stringify({
+      question,
+      history: history.map((message) => ({
+        ...message,
+        content: message.content.slice(0, MAX_HISTORY_CHARS),
+      })),
+    }),
     signal,
   });
   if (!response.ok) {
@@ -104,7 +113,8 @@ export async function askQuestion(
     if (done) {
       break;
     }
-    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+    // Normalize the whole buffer: a CRLF can be split across two chunks.
+    buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
     const events = buffer.split("\n\n");
     buffer = events.pop() ?? "";
     for (const raw of events) {

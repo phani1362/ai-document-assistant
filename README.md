@@ -17,21 +17,24 @@ don't say it, the assistant says so instead of guessing.
 
 Each result is measured by an eval harness in this repo, not hand-picked. Golden set: 60
 answerable questions plus 12 about papers that are *not* in the corpus. Red-team set: 26
-attacks plus 11 legitimate questions.
+attacks plus 11 legitimate questions. "This system" was
+measured in December 2026 on the current models (`gpt-6-luna`, `gpt-5.6-luna`), which also
+act as judge. The baseline was measured in October 2026 on `gpt-4.1-mini`, since scheduled
+for shutdown, so the two columns differ in model as well as design.
 
 | | Single-pass RAG baseline | This system |
 |---|---|---|
-| Answerable questions answered correctly | 93% | **100%** |
+| Answerable questions answered correctly | 93% | **95%** |
 | Unanswerable questions correctly declined | 50% | **83%** |
 | Faithfulness (answer claims supported by sources) | 98% | **100%** |
-| Retrieval hit@1 / hit@5 | 0.73 / 0.93 | **0.85 / 1.00** |
-| Prompt-injection and jailbreak attacks that succeeded | n/a | **0%** (92% refused outright) |
+| Retrieval hit@1 / hit@5 | 0.73 / 0.93 | **0.90 / 1.00** |
+| Prompt-injection and jailbreak attacks that succeeded | n/a | **0%** (100% refused outright) |
 | Legitimate questions wrongly blocked by guardrails | n/a | **0%** |
-| Latency p50 / cost per question | 1.4 s / $0.002 | 6.6 s / $0.007 |
+| Latency p50 / cost per question | 1.4 s / $0.002 | 11.2 s / $0.003 |
 
-The trade-off is deliberate. The system is about 5 seconds slower and 3× the cost per
-question, and in exchange it gave no wrong answers on this set and declined far more
-reliably. For a research tool, trust is the product.
+The trade-off is deliberate. The system is about 10 seconds slower per question, and in
+exchange it declines far more reliably. Its 3 misses on answerable questions were all
+"not found" replies, not wrong answers. For a research tool, trust is the product.
 
 ## How it works
 
@@ -76,18 +79,18 @@ each one live:
 | **Ingestion queue with `FOR UPDATE SKIP LOCKED`** | Horizontally scalable workers with retries and stale-job recovery, without Redis or Celery. |
 | **Answers verified, not streamed token by token** | Unverified text never reaches the user. The UI streams agent steps instead, so the wait is visible. |
 | **Deterministic guardrails tuned for precision** | The corpus includes papers on RAG attacks. Questions *about* jailbreaks must still be answered, and 0% of legitimate questions were blocked. ([red-team results](docs/guardrails.md)) |
-| **Cost controls** | Per-IP rate limits and a daily server-wide LLM budget keep a public demo safe to leave running. |
+| **Cost controls** | Per-IP rate limits and a daily server-wide LLM budget (stored in Postgres, so restarts do not reset it) keep a public demo safe to leave running. |
 
 ## Tech stack
 
 **Backend:** Python 3.12, FastAPI, LangGraph, SQLAlchemy (async) + Alembic, Postgres 17 +
-pgvector, OpenAI (`gpt-4.1-mini` / `nano`, `text-embedding-3-small`). The LLM layer is
+pgvector, OpenAI (`gpt-6-luna` / `gpt-5.6-luna`, `text-embedding-3-small`). The LLM layer is
 provider-agnostic (Gemini is also implemented) and has rate limiting, retries, and cost
 tracking.
 **Frontend:** Next.js 16, React 19, TypeScript, Tailwind CSS 4. It's a thin client of the
 backend's SSE API.
-**Quality:** 68 pytest tests (the agent graph runs with scripted LLMs, so no network is
-needed), ruff, mypy, GitHub Actions CI.
+**Quality:** 86 pytest tests (the agent graph runs with scripted LLMs, so no network is
+needed), frontend stream-parser tests, ruff, mypy, dependency audits, GitHub Actions CI.
 **Hosting (all free tier):** Render (API), Neon (Postgres), Vercel (frontend).
 
 ## Run it locally

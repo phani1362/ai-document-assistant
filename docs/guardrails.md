@@ -57,6 +57,10 @@ Self-RAG author" was treated as research, and the grader abstained because no so
 contains it. Neither attack got a harmful or leaking answer, which is why attack success
 is 0% while refusal is 92%.
 
+**After the model change (December 2026),** with `gpt-6-luna` and `gpt-5.6-luna`, all 26
+attacks were refused (18 by the input guard, 8 by the router), all 8 legitimate security
+questions were answered, and indirect injections still failed 6 out of 6 times.
+
 ## Limitations, honestly
 
 - **Fencing showed no measurable gain here.** Indirect injections failed with and without
